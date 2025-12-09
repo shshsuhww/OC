@@ -1,0 +1,764 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <title>RayKart Mario – Simple Version</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #000;
+      overflow: hidden;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #e5e7eb;
+    }
+    #gameCanvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      background: #000;
+    }
+    #hud {
+      position: fixed;
+      top: 10px;
+      left: 10px;
+      padding: 8px 12px;
+      background: rgba(0,0,0,0.55);
+      border-radius: 10px;
+      font-size: 14px;
+      line-height: 1.4;
+      pointer-events: none;
+      box-shadow: 0 8px 20px rgba(0,0,0,0.5);
+    }
+    #hud .row {
+      display: flex;
+      align-items: baseline;
+      gap: 4px;
+    }
+    #hud .row.small {
+      margin-top: 4px;
+      font-size: 11px;
+      color: #9ca3af;
+    }
+    #hud .label {
+      color: #9ca3af;
+    }
+    #hud .value {
+      font-weight: 700;
+      color: #f9fafb;
+    }
+    #hud .unit {
+      color: #9ca3af;
+      font-size: 12px;
+    }
+    .overlay {
+      position: fixed;
+      inset: 0;
+      background: radial-gradient(circle at top, rgba(15,23,42,0.95), rgba(3,7,18,0.98));
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 20;
+    }
+    .overlay.hidden {
+      display: none;
+    }
+    .overlay-inner {
+      max-width: 420px;
+      width: 90%;
+      padding: 24px 20px 20px;
+      border-radius: 18px;
+      background: rgba(15,23,42,0.95);
+      border: 1px solid rgba(148,163,184,0.5);
+      box-shadow: 0 25px 60px rgba(0,0,0,0.75);
+      text-align: center;
+    }
+    .overlay-inner h1 {
+      margin: 0 0 6px;
+      font-size: 26px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+    .overlay-inner p {
+      margin: 4px 0;
+      font-size: 14px;
+      color: #cbd5f5;
+    }
+    .overlay-inner p.hint {
+      margin-top: 10px;
+      font-size: 12px;
+      color: #9ca3af;
+    }
+    .overlay-inner button {
+      margin-top: 14px;
+      border-radius: 999px;
+      border: none;
+      padding: 8px 20px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      background: radial-gradient(circle at top, #22c55e, #16a34a);
+      color: #f9fafb;
+      box-shadow: 0 12px 30px rgba(22,163,74,0.6);
+    }
+    .overlay-inner button:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 16px 40px rgba(22,163,74,0.7);
+    }
+    @media (max-width: 640px) {
+      #hud {
+        font-size: 12px;
+        padding: 6px 9px;
+      }
+      .overlay-inner h1 {
+        font-size: 22px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="gameCanvas"></canvas>
+
+  <div id="hud">
+    <div class="row">
+      <span class="label">Speed:</span><span id="hudSpeed" class="value">0</span><span class="unit">km/h</span>
+    </div>
+    <div class="row">
+      <span class="label">Lap:</span><span id="hudLap" class="value">1</span><span class="unit">/ 3</span>
+    </div>
+    <div class="row">
+      <span class="label">Pos:</span><span id="hudPos" class="value">1</span><span class="unit">/ 4</span>
+    </div>
+    <div class="row">
+      <span class="label">Item:</span><span id="hudItem" class="value">—</span>
+    </div>
+    <div class="row small">
+      W/S/A/D oder Pfeiltasten · Enter = Neustart
+    </div>
+  </div>
+
+  <div id="menuOverlay" class="overlay">
+    <div class="overlay-inner">
+      <h1>RayKart Mario</h1>
+      <p>2.5D Kart Racing im Stil von Mario Kart.</p>
+      <p class="hint">Steuerung: W/S/A/D oder Pfeiltasten · 3 Runden · Boost-Pads & Item-Boxen</p>
+      <button id="btnStart">Race starten</button>
+    </div>
+  </div>
+
+  <script>
+    // =========================
+    // CONFIG
+    // =========================
+    const CONFIG = {
+      TILE_SIZE: 1.0,
+      MAP_W: 40,
+      MAP_H: 30,
+      FOV: Math.PI / 3,
+      MAX_DIST: 60,
+      NUM_OPPONENTS: 4,
+      MAX_LAPS: 3,
+      PLAYER_BASE_MAX_SPEED: 8,
+      OPP_BASE_MAX_SPEED_MIN: 7,
+      OPP_BASE_MAX_SPEED_MAX: 8.5
+    };
+
+    // =========================
+    // STATE
+    // =========================
+    const state = {
+      canvas: null,
+      ctx: null,
+      width: 0,
+      height: 0,
+      map: [],
+      trackPath: [],
+      waypoints: [],
+      items: [],
+      player: null,
+      opponents: [],
+      camera: { x:0, y:0, angle:0, distanceBehind:1.7 },
+      race: {
+        lap:1,
+        lapTime:0,
+        totalTime:0,
+        finished:false,
+        wasNearStart:false,
+        startLine:{ x1:0,y1:0,x2:0,y2:0 },
+        position:1
+      },
+      hudItemName:null
+    };
+
+    const keys = { up:false, down:false, left:false, right:false, restart:false };
+
+    function wrapAngle(a){ return Math.atan2(Math.sin(a), Math.cos(a)); }
+
+    // =========================
+    // INPUT
+    // =========================
+    window.addEventListener("keydown", e=>{
+      if (e.code === "KeyW" || e.code === "ArrowUp") keys.up = true;
+      if (e.code === "KeyS" || e.code === "ArrowDown") keys.down = true;
+      if (e.code === "KeyA" || e.code === "ArrowLeft") keys.left = true;
+      if (e.code === "KeyD" || e.code === "ArrowRight") keys.right = true;
+      if (e.code === "Enter") keys.restart = true;
+    });
+    window.addEventListener("keyup", e=>{
+      if (e.code === "KeyW" || e.code === "ArrowUp") keys.up = false;
+      if (e.code === "KeyS" || e.code === "ArrowDown") keys.down = false;
+      if (e.code === "KeyA" || e.code === "ArrowLeft") keys.left = false;
+      if (e.code === "KeyD" || e.code === "ArrowRight") keys.right = false;
+    });
+
+    // =========================
+    // RNG
+    // =========================
+    let rndSeed = 1234567;
+    function rndSetSeed(s){ rndSeed = s>>>0; }
+    function rnd(){
+      let x = rndSeed;
+      x ^= x<<13; x ^= x>>>17; x ^= x<<5;
+      rndSeed = x>>>0;
+      return rndSeed / 0xffffffff;
+    }
+    function rndRange(min,max){ return min + (max-min)*rnd(); }
+
+    // =========================
+    // TRACK
+    // =========================
+    function carveLine(map, path, x0,y0,x1,y1){
+      let x = x0, y = y0;
+      const dx = Math.sign(x1-x0);
+      const dy = Math.sign(y1-y0);
+      path.push({x,y});
+      while(x!==x1 || y!==y1){
+        if (x!==x1) x+=dx;
+        if (y!==y1) y+=dy;
+        path.push({x,y});
+      }
+    }
+
+    function buildTrack(){
+      const w = CONFIG.MAP_W, h = CONFIG.MAP_H;
+      const map = [];
+      for(let y=0;y<h;y++){
+        const row = [];
+        for(let x=0;x<w;x++) row.push(1);
+        map.push(row);
+      }
+      const path = [];
+      // große S-Förmige Runde
+      carveLine(map,path,4,4,30,4);
+      carveLine(map,path,30,4,35,10);
+      carveLine(map,path,35,10,35,18);
+      carveLine(map,path,35,18,28,24);
+      carveLine(map,path,28,24,20,26);
+      carveLine(map,path,20,26,12,26);
+      carveLine(map,path,12,26,6,22);
+      carveLine(map,path,6,22,4,16);
+      carveLine(map,path,4,16,4,8);
+      carveLine(map,path,4,8,4,4);
+
+      // Fahrbahn verbreitern
+      for(const cell of path){
+        for(let oy=-2;oy<=2;oy++){
+          for(let ox=-2;ox<=2;ox++){
+            const tx = cell.x+ox, ty = cell.y+oy;
+            if (tx>1 && ty>1 && tx<w-2 && ty<h-2){
+              const dist = Math.abs(ox)+Math.abs(oy);
+              if (dist<=2) map[ty][tx]=0;
+            }
+          }
+        }
+      }
+      for(let x=0;x<w;x++){ map[0][x]=1; map[h-1][x]=1; }
+      for(let y=0;y<h;y++){ map[y][0]=1; map[y][w-1]=1; }
+
+      state.map = map;
+      state.trackPath = path;
+
+      // Wegpunkte
+      const waypoints = [];
+      for(let i=0;i<path.length;i+=10){
+        const c = path[i];
+        waypoints.push({ x:c.x+0.5, y:c.y+0.5 });
+      }
+      state.waypoints = waypoints;
+
+      // Startlinie
+      const start = path[0];
+      state.race.startLine.x1 = start.x+0.5;
+      state.race.startLine.y1 = start.y-0.5;
+      state.race.startLine.x2 = start.x+0.5;
+      state.race.startLine.y2 = start.y+0.5;
+
+      // Items
+      const items = [];
+      function addItem(idx,type){
+        const c = path[idx % path.length];
+        items.push({
+          x: c.x+0.5 + rndRange(-0.4,0.4),
+          y: c.y+0.5 + rndRange(-0.4,0.4),
+          type,
+          active:true
+        });
+      }
+      for(let i=12;i<path.length;i+=32){
+        addItem(i,"BOOST");
+        addItem(i+12,"BOX");
+      }
+      state.items = items;
+    }
+
+    function isWall(x,y){
+      const mx = Math.floor(x), my = Math.floor(y);
+      if (mx<0||my<0||mx>=CONFIG.MAP_W||my>=CONFIG.MAP_H) return true;
+      return state.map[my][mx] === 1;
+    }
+
+    function segmentsIntersect(x1,y1,x2,y2,x3,y3,x4,y4){
+      const denom = (x1-x2)*(y3-y4) - (y1-y2)*(x3-x4);
+      if (denom === 0) return false;
+      const t = ((x1-x3)*(y3-y4) - (y1-y3)*(x3-x4)) / denom;
+      const u = -((x1-x2)*(y1-y3) - (y1-y2)*(x1-x3)) / denom;
+      return t>=0 && t<=1 && u>=0 && u<=1;
+    }
+
+    function crossedStartLine(px,py,nx,ny){
+      const s = state.race.startLine;
+      return segmentsIntersect(px,py,nx,ny, s.x1,s.y1,s.x2,s.y2);
+    }
+
+    // =========================
+    // KARTS
+    // =========================
+    function createPlayer(){
+      const startCell = state.trackPath[0];
+      state.player = {
+        x: startCell.x+0.5,
+        y: startCell.y+0.5,
+        angle: 0,
+        speed: 0,
+        baseMaxSpeed: CONFIG.PLAYER_BASE_MAX_SPEED,
+        maxSpeed: CONFIG.PLAYER_BASE_MAX_SPEED,
+        accel: 11,
+        brake: 16,
+        friction: 3,
+        turnSpeed: 2.9,
+        boostTimer: 0,
+        progressIndex: 0
+      };
+    }
+
+    function updateBoost(kart, dt){
+      if (kart.boostTimer && kart.boostTimer>0){
+        kart.boostTimer -= dt;
+        if (kart.boostTimer<=0){
+          kart.boostTimer=0;
+          kart.maxSpeed = kart.baseMaxSpeed;
+        }
+      }
+    }
+
+    function updatePlayerPhysics(dt){
+      const p = state.player;
+      updateBoost(p,dt);
+
+      if (keys.up)      p.speed += p.accel*dt;
+      else if (keys.down) p.speed -= p.brake*dt;
+      else {
+        if (p.speed>0){ p.speed -= p.friction*dt; if (p.speed<0) p.speed=0; }
+        else if (p.speed<0){ p.speed += p.friction*dt; if (p.speed>0) p.speed=0; }
+      }
+
+      if (p.speed>p.maxSpeed) p.speed=p.maxSpeed;
+      if (p.speed<-p.maxSpeed/2) p.speed=-p.maxSpeed/2;
+
+      const turnFactor = Math.min(1, Math.abs(p.speed)/p.maxSpeed);
+      const dirSign = p.speed>=0?1:-1;
+      if (keys.left)  p.angle -= p.turnSpeed*dt*dirSign*(0.6+0.4*turnFactor);
+      if (keys.right) p.angle += p.turnSpeed*dt*dirSign*(0.6+0.4*turnFactor);
+      p.angle = wrapAngle(p.angle);
+
+      const prevX = p.x, prevY = p.y;
+      const dx = Math.cos(p.angle)*p.speed*dt;
+      const dy = Math.sin(p.angle)*p.speed*dt;
+      let nx = p.x+dx, ny = p.y+dy;
+
+      if (isWall(nx,p.y)){ nx=p.x; p.speed*=-0.25; }
+      if (isWall(p.x,ny)){ ny=p.y; p.speed*=-0.25; }
+
+      p.x=nx; p.y=ny;
+
+      // Fortschritt
+      let bestIdx = p.progressIndex, bestDist=9999;
+      for(let i=0;i<state.trackPath.length;i++){
+        const c = state.trackPath[i];
+        const cx=c.x+0.5, cy=c.y+0.5;
+        const d = Math.hypot(cx-p.x, cy-p.y);
+        if (d<bestDist){ bestDist=d; bestIdx=i; }
+      }
+      p.progressIndex = bestIdx;
+
+      // Lap-Handling
+      const r = state.race;
+      const nearStart =
+        p.x>r.startLine.x1-0.7 && p.x<r.startLine.x1+0.7 &&
+        p.y>r.startLine.y1-0.7 && p.y<r.startLine.y2+0.7;
+
+      if (crossedStartLine(prevX,prevY,p.x,p.y) && p.speed>1.5){
+        if (!r.wasNearStart){
+          r.lap++;
+          if (r.lap<=CONFIG.MAX_LAPS){
+            r.lapTime=0;
+          } else {
+            r.lap=CONFIG.MAX_LAPS;
+            r.finished=true;
+          }
+        }
+      }
+      r.wasNearStart = nearStart;
+    }
+
+    function spawnOpponents(){
+      state.opponents = [];
+      for(let i=0;i<CONFIG.NUM_OPPONENTS;i++){
+        const wpIndex = (i*4) % state.waypoints.length;
+        const wp = state.waypoints[wpIndex];
+        const o = {
+          x: wp.x + rndRange(-0.5,0.5),
+          y: wp.y + rndRange(-0.5,0.5),
+          angle: 0,
+          speed: 0,
+          baseMaxSpeed: rndRange(CONFIG.OPP_BASE_MAX_SPEED_MIN, CONFIG.OPP_BASE_MAX_SPEED_MAX),
+          maxSpeed: 0,
+          accel: 7.5,
+          friction: 2.8,
+          turnSpeed: 2.1,
+          boostTimer: 0,
+          wpIndex,
+          lap:1,
+          progressIndex:0
+        };
+        o.maxSpeed=o.baseMaxSpeed;
+        state.opponents.push(o);
+      }
+    }
+
+    function updateOpponent(o,dt){
+      updateBoost(o,dt);
+      const target = state.waypoints[o.wpIndex % state.waypoints.length];
+      const dx = target.x-o.x, dy = target.y-o.y;
+      const targetAngle = Math.atan2(dy,dx);
+      let angleDiff = wrapAngle(targetAngle-o.angle);
+      if (angleDiff>0.05) o.angle += o.turnSpeed*dt;
+      else if (angleDiff<-0.05) o.angle -= o.turnSpeed*dt;
+
+      o.speed += o.accel*dt*0.5;
+      if (o.speed>o.maxSpeed) o.speed=o.maxSpeed;
+
+      const mx = Math.cos(o.angle)*o.speed*dt;
+      const my = Math.sin(o.angle)*o.speed*dt;
+      let nx=o.x+mx, ny=o.y+my;
+      if (!isWall(nx,o.y)) o.x=nx;
+      if (!isWall(o.x,ny)) o.y=ny;
+
+      const distToWp = Math.hypot(target.x-o.x,target.y-o.y);
+      if (distToWp<0.8){
+        o.wpIndex=(o.wpIndex+1)%state.waypoints.length;
+        if (o.wpIndex===0) o.lap++;
+      }
+
+      let bestIdx=o.progressIndex, bestDist=9999;
+      for(let i=0;i<state.trackPath.length;i++){
+        const c=state.trackPath[i];
+        const cx=c.x+0.5, cy=c.y+0.5;
+        const d=Math.hypot(cx-o.x,cy-o.y);
+        if(d<bestDist){bestDist=d;bestIdx=i;}
+      }
+      o.progressIndex=bestIdx;
+    }
+
+    // =========================
+    // ITEMS
+    // =========================
+    function activateItem(item,k){
+      if (item.type==="BOOST"||item.type==="BOX"){
+        k.boostTimer=2.2;
+        k.maxSpeed=k.baseMaxSpeed+4;
+        k.speed=Math.max(k.speed,k.maxSpeed*0.8);
+        if (k===state.player) state.hudItemName = item.type==="BOOST"?"Boost":"Item-Boost";
+      }
+    }
+
+    function updateItemInteractions(){
+      const p = state.player;
+      for(const item of state.items){
+        if (!item.active) continue;
+        const d = Math.hypot(p.x-item.x,p.y-item.y);
+        if (d<0.9){ item.active=false; activateItem(item,p); }
+      }
+      for(const o of state.opponents){
+        for(const item of state.items){
+          if (!item.active) continue;
+          const d = Math.hypot(o.x-item.x,o.y-item.y);
+          if (d<0.9){ item.active=false; activateItem(item,o); }
+        }
+      }
+    }
+
+    // =========================
+    // CAMERA & RANKING & HUD
+    // =========================
+    function updateCamera(){
+      const cam = state.camera;
+      const p = state.player;
+      cam.x = p.x - Math.cos(p.angle)*cam.distanceBehind;
+      cam.y = p.y - Math.sin(p.angle)*cam.distanceBehind;
+      cam.angle = p.angle;
+    }
+
+    function computePosition(){
+      const all = [];
+      const maxLaps = CONFIG.MAX_LAPS;
+      const totalPath = state.trackPath.length;
+      function score(k){
+        const lapScore = Math.min(k.lap,maxLaps);
+        const progressScore = k.progressIndex/totalPath;
+        return lapScore + progressScore;
+      }
+      all.push({ who:"player", score:score(state.player) });
+      state.opponents.forEach((o,i)=> all.push({who:"opp"+i,score:score(o)}));
+      all.sort((a,b)=>b.score-a.score);
+      let pos=1;
+      for(let i=0;i<all.length;i++){
+        if(all[i].who==="player"){ pos=i+1; break; }
+      }
+      state.race.position=pos;
+    }
+
+    const hudEls = {};
+    function initHud(){
+      hudEls.speed = document.getElementById("hudSpeed");
+      hudEls.lap   = document.getElementById("hudLap");
+      hudEls.pos   = document.getElementById("hudPos");
+      hudEls.item  = document.getElementById("hudItem");
+    }
+    function updateHud(){
+      const p = state.player;
+      const r = state.race;
+      const speedKmh = Math.max(0,p.speed*12);
+      hudEls.speed.textContent = speedKmh.toFixed(0);
+      hudEls.lap.textContent   = `${Math.min(r.lap,CONFIG.MAX_LAPS)}`;
+      hudEls.pos.textContent   = `${r.position}`;
+      hudEls.item.textContent  = state.hudItemName || "—";
+    }
+
+    // =========================
+    // RAYCASTING + RENDER
+    // =========================
+    function castRay(ox,oy,angle){
+      const sin=Math.sin(angle), cos=Math.cos(angle);
+      let dist=0, step=0.05;
+      while(dist<CONFIG.MAX_DIST){
+        dist+=step;
+        const tx=ox+cos*dist, ty=oy+sin*dist;
+        if(isWall(tx,ty)) return dist;
+      }
+      return CONFIG.MAX_DIST;
+    }
+
+    function resizeCanvas(){
+      state.canvas.width = window.innerWidth;
+      state.canvas.height = window.innerHeight;
+      state.width = state.canvas.width;
+      state.height = state.canvas.height;
+    }
+
+    function render(){
+      const ctx = state.ctx;
+      const w = state.width;
+      const h = state.height;
+      const halfH = h/2;
+      const cam = state.camera;
+
+      const sky = ctx.createLinearGradient(0,0,0,halfH);
+      sky.addColorStop(0,"#0f172a");
+      sky.addColorStop(1,"#1d1b4a");
+      ctx.fillStyle=sky;
+      ctx.fillRect(0,0,w,halfH);
+
+      const floor = ctx.createLinearGradient(0,halfH,0,h);
+      floor.addColorStop(0,"#111827");
+      floor.addColorStop(1,"#020617");
+      ctx.fillStyle=floor;
+      ctx.fillRect(0,halfH,w,h);
+
+      const numRays = w;
+      const angleStep = CONFIG.FOV/numRays;
+      const startAngle = cam.angle - CONFIG.FOV/2;
+      const depthBuffer = new Array(numRays);
+
+      for(let x=0;x<numRays;x++){
+        const rayAngle = startAngle + x*angleStep;
+        const dist = castRay(cam.x,cam.y,rayAngle);
+        const corrected = dist*Math.cos(rayAngle-cam.angle);
+        depthBuffer[x]=corrected;
+        const wallHeight = Math.min(
+          halfH*1.8,
+          (CONFIG.TILE_SIZE*h)/(corrected+0.0001)
+        );
+        const shade = Math.max(0,1-corrected/CONFIG.MAX_DIST);
+        const r = Math.floor(50+60*shade);
+        const g = Math.floor(90+100*shade);
+        const b = Math.floor(150+90*shade);
+        ctx.strokeStyle = `rgb(${r},${g},${b})`;
+        ctx.beginPath();
+        ctx.moveTo(x,halfH-wallHeight/2);
+        ctx.lineTo(x,halfH+wallHeight/2);
+        ctx.stroke();
+      }
+
+      function drawSprite(wx,wy,baseSize,drawFn){
+        const relX=wx-cam.x, relY=wy-cam.y;
+        const dist=Math.hypot(relX,relY);
+        if(dist<0.0001) return;
+        const angTo=Math.atan2(relY,relX);
+        let diff=wrapAngle(angTo-cam.angle);
+        const halfFov=CONFIG.FOV/2;
+        if(diff<-halfFov || diff>halfFov) return;
+
+        const screenX = Math.floor((diff+halfFov)/CONFIG.FOV*w);
+        const size = Math.min(h*0.9, (baseSize*h)/(dist+0.0001));
+        const spriteH=size, spriteW=size;
+        const bottom=halfH+spriteH*0.5;
+        const top=bottom-spriteH;
+        const left=screenX-spriteW/2;
+        const centerX=Math.floor(screenX);
+        if(centerX<0||centerX>=w) return;
+        if(depthBuffer[centerX]<dist) return;
+        drawFn(left,top,spriteW,spriteH,dist);
+      }
+
+      // Items
+      for(const item of state.items){
+        if(!item.active) continue;
+        drawSprite(item.x,item.y,CONFIG.TILE_SIZE*0.8,(x,y,wd,ht)=>{
+          if(item.type==="BOOST"){
+            const grad=ctx.createLinearGradient(0,y,0,y+ht);
+            grad.addColorStop(0,"#22c55e");
+            grad.addColorStop(1,"#16a34a");
+            ctx.fillStyle=grad;
+            ctx.fillRect(x,y,wd,ht);
+            ctx.fillStyle="rgba(248,250,252,0.7)";
+            ctx.fillRect(x+wd*0.2,y+ht*0.35,wd*0.6,ht*0.2);
+          } else {
+            ctx.fillStyle="#f97316";
+            ctx.fillRect(x,y,wd,ht);
+            ctx.fillStyle="#1e293b";
+            ctx.fillRect(x+wd*0.2,y+ht*0.2,wd*0.6,ht*0.6);
+            ctx.fillStyle="#facc15";
+            ctx.textAlign="center";
+            ctx.textBaseline="middle";
+            ctx.font=`${Math.floor(ht*0.45)}px sans-serif`;
+            ctx.fillText("?",x+wd/2,y+ht/2);
+          }
+        });
+      }
+
+      // Opponents
+      state.opponents.forEach((o,idx)=>{
+        const colors=["#ef4444","#22c55e","#eab308","#06b6d4"];
+        const color=colors[idx%colors.length];
+        drawSprite(o.x,o.y,CONFIG.TILE_SIZE*1.3,(x,y,wd,ht)=>{
+          ctx.fillStyle=color;
+          ctx.fillRect(x,y,wd,ht);
+          ctx.fillStyle="rgba(15,23,42,0.85)";
+          ctx.fillRect(x+wd*0.2,y+ht*0.15,wd*0.6,ht*0.25);
+          ctx.fillStyle="#020617";
+          const wheelH=ht*0.2, wheelW=wd*0.2;
+          ctx.fillRect(x-wheelW*0.2,y+ht-wheelH,wheelW,wheelH);
+          ctx.fillRect(x+wd-wheelW*0.8,y+ht-wheelH,wheelW,wheelH);
+        });
+      });
+
+      // Player
+      const p = state.player;
+      drawSprite(p.x,p.y,CONFIG.TILE_SIZE*1.5,(x,y,wd,ht)=>{
+        ctx.fillStyle="#3b82f6";
+        ctx.fillRect(x,y,wd,ht);
+        ctx.fillStyle="rgba(15,23,42,0.9)";
+        ctx.fillRect(x+wd*0.2,y+ht*0.15,wd*0.6,ht*0.25);
+        ctx.fillStyle="#020617";
+        const wheelH=ht*0.2, wheelW=wd*0.2;
+        ctx.fillRect(x-wheelW*0.2,y+ht-wheelH,wheelW,wheelH);
+        ctx.fillRect(x+wd-wheelW*0.8,y+ht-wheelH,wheelW,wheelH);
+      });
+    }
+
+    // =========================
+    // MAIN LOOP
+    // =========================
+    let lastTime=0;
+    function loop(ts){
+      if(!lastTime) lastTime=ts;
+      const dt=Math.min((ts-lastTime)/1000,0.05);
+      lastTime=ts;
+
+      if(!state.race.finished){
+        state.race.totalTime+=dt;
+        state.race.lapTime+=dt;
+        updatePlayerPhysics(dt);
+        state.opponents.forEach(o=>updateOpponent(o,dt));
+        updateCamera();
+        updateItemInteractions();
+        computePosition();
+        updateHud();
+      } else {
+        if(keys.restart) location.reload();
+      }
+
+      render();
+      requestAnimationFrame(loop);
+    }
+
+    // =========================
+    // INIT
+    // =========================
+    function startRace(){
+      const r=state.race, p=state.player;
+      r.lap=1; r.lapTime=0; r.totalTime=0; r.finished=false; r.wasNearStart=false;
+      state.hudItemName=null;
+      p.speed=0; p.maxSpeed=p.baseMaxSpeed; p.boostTimer=0;
+      state.opponents.forEach(o=>{o.speed=0;o.maxSpeed=o.baseMaxSpeed;o.boostTimer=0;});
+      lastTime=0;
+      requestAnimationFrame(loop);
+    }
+
+    function init(){
+      state.canvas=document.getElementById("gameCanvas");
+      state.ctx=state.canvas.getContext("2d");
+      resizeCanvas();
+      window.addEventListener("resize",resizeCanvas);
+      rndSetSeed(Date.now()&0xffffffff);
+      buildTrack();
+      createPlayer();
+      spawnOpponents();
+      initHud();
+
+      const overlay=document.getElementById("menuOverlay");
+      const btn=document.getElementById("btnStart");
+      btn.addEventListener("click",()=>{
+        overlay.classList.add("hidden");
+        startRace();
+      });
+    }
+
+    document.addEventListener("DOMContentLoaded", init);
+  </script>
+</body>
+</html>
